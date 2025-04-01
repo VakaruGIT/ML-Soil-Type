@@ -10,3 +10,8 @@
 
 - Link: 
     - soft copy of the dataset provided. https://redivis.com/datasets/ahv5-95den8924?v=1.3
+
+
+### Data Description
+
+- UTMY: Y coordinate; NAD83 California Albers [m]
