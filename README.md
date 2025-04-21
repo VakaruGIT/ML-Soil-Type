@@ -20,20 +20,15 @@
 ## Research questions
 
 ### Question 1
-Does altitude affect soil quality (or the type of soil we meet)?
+- Does elevation affect soil quality (`IS_LITH_HQ`) or sediment type (`SEDIMENT_TYPE`)?
 
 ### Question 2
-
-Can we predict the type of soil based on the depth where the sample was taken from?
+- Can we predict the type of sediment based on the **thickness** of the sampled soil layer?
 
 ### Question 3
-
-How does altitude and depth affect the type of soil and its quality?
+- How do elevation and thickness jointly influence sediment type and soil quality?
 
 ### Question 4
-
-Do any other factors (phisical geography, coordinates etc.) determine what kind of soil we can identify? 
-
-(look at high and low quality samples)
-
-(explore and visualize geographycally on map/ visual clustering)
+- Are there other spatial or geographic factors (e.g., latitude, longitude) that determine the type or quality of soil?
+    - (We will specifically analyze high vs. low quality samples)
+    - (We will also explore geographic clustering using spatial visualizations)
