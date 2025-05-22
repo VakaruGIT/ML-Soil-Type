@@ -1,7 +1,7 @@
 # Capstone Project 
 - Problem: create a predictive model for soil quality depending on layer thickness measurements.
 
-- Objective:
+- Objective:q
     - Clean and organize the data
     - Build a predictive model to predict the type of sediment, and quality of the soil
 - Data:
@@ -23,7 +23,7 @@
 - Does elevation affect soil quality (`IS_LITH_HQ`) or sediment type (`SEDIMENT_TYPE`)?
 
 ### Question 2
-- Can we predict the type of sediment based on the **thickness** of the sampled soil layer?
+- Can we predict the thickness of the sampled soil layer based on the **type** of sediment?
 
 ### Question 3
 - How do elevation and thickness jointly influence sediment type and soil quality?
