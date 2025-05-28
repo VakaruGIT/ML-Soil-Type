@@ -32,3 +32,8 @@
 - Are there other spatial or geographic factors (e.g., latitude, longitude) that determine the type or quality of soil?
     - (We will specifically analyze high vs. low quality samples)
     - (We will also explore geographic clustering using spatial visualizations)
+
+### Question 5
+- Can we spatially cluster boreholes based on sediment composition or soil characteristics?
+    - Goal: Identify geological zones or patterns in the subsurface.
+    - It may help geologists or civil engineers identify zones of similar soil behavior or sediment deposition
