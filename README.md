@@ -1,7 +1,7 @@
 # Capstone Project 
 - Problem: create a predictive model for soil quality depending on layer thickness measurements.
 
-- Objective:q
+- Objective:
     - Clean and organize the data
     - Build a predictive model to predict the type of sediment, and quality of the soil
 - Data:
