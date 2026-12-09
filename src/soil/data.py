@@ -18,11 +18,14 @@ import pandas as pd
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
+from sklearn.cluster import KMeans
 
 ROOT = Path(__file__).resolve().parents[2]
 RAW_PATH = ROOT / "data" / "sedimenttypelocation.csv"
 
 SEDIMENT_TYPES = ["fine", "coarse", "rock", "unknown"]
+N_REGIONS = 10
+SEED = 42
 
 
 def site_keys(x: np.ndarray, y: np.ndarray, tolerance_m: float = 1.0) -> np.ndarray:
@@ -33,15 +36,27 @@ def site_keys(x: np.ndarray, y: np.ndarray, tolerance_m: float = 1.0) -> np.ndar
     return connected_components(graph, directed=False)[1]
 
 
+def regions(wells: pd.DataFrame, n_regions: int = N_REGIONS) -> np.ndarray:
+    """Contiguous region label per row: k-means on the unique site locations."""
+    sites = wells.groupby("SITE_KEY")[["UTMX", "UTMY"]].mean()
+    n = min(n_regions, len(sites))
+    labels = KMeans(n, n_init=10, random_state=SEED).fit_predict(sites)
+    return pd.Series(labels, index=sites.index).loc[wells["SITE_KEY"]].to_numpy()
+
+
 def load_raw(path: Path | str = RAW_PATH) -> pd.DataFrame:
     """Read the raw export and unpack METADATA into columns.
 
     Adds WELL_KEY (row position), because WELL_ID is not unique: the same ID
     appears for two boreholes at different locations.
 
-    Adds SITE_KEY, shared by logs within 1 m of each other (chained). Some
-    boreholes were exported twice by different sources (for example "Local
-    Agencies" and "AECOM (Local Agencies)"), so cross-validation groups by site.
+    Adds SITE_KEY, shared by logs within 1 m of each other. Links chain, so a
+    site can span a few metres (the largest spans 2.5 m). Some boreholes were
+    exported twice by different sources (for example "Local Agencies" and
+    "AECOM (Local Agencies)"), so cross-validation groups by site.
+
+    Adds REGION, one of N_REGIONS contiguous areas (k-means on site locations),
+    used as the fold unit for spatial cross-validation in every notebook.
     """
     raw = pd.read_csv(path)
     meta = pd.json_normalize(raw["METADATA"].map(json.loads))
@@ -52,7 +67,10 @@ def load_raw(path: Path | str = RAW_PATH) -> pd.DataFrame:
     if wells["IS_LITH_HQ"].isna().any():
         raise ValueError("IS_LITH_HQ has missing values; decide how to treat them first")
     wells["IS_LITH_HQ"] = (wells["IS_LITH_HQ"] > 0).astype(int)
+    if not np.isfinite(wells[["UTMX", "UTMY"]].to_numpy()).all():
+        raise ValueError("UTMX/UTMY have missing values; site keys and regions need them")
     wells["SITE_KEY"] = site_keys(wells["UTMX"].to_numpy(), wells["UTMY"].to_numpy())
+    wells["REGION"] = regions(wells)
     wells["WELL_NAME"] = wells["WELL_NAME"].str.lstrip("﻿")
     return wells
 
@@ -88,7 +106,7 @@ def explode_layers(wells: pd.DataFrame) -> pd.DataFrame:
     layers["DEPTH_TOP"] = layers.groupby("WELL_KEY")["THICKNESS"].cumsum() - layers["THICKNESS"]
     layers["DEPTH_MID"] = layers["DEPTH_TOP"] + layers["THICKNESS"] / 2
 
-    well_cols = ["WELL_KEY", "SITE_KEY", "WELL_ID", "LATITUDE", "LONGITUDE", "UTMX", "UTMY",
+    well_cols = ["WELL_KEY", "SITE_KEY", "REGION", "WELL_ID", "LATITUDE", "LONGITUDE", "UTMX", "UTMY",
                  "KIND", "DATA_SOURCE", "ELEVATION", "IS_LITH_HQ"]
     return layers.merge(wells[well_cols], on="WELL_KEY", how="left")
 
@@ -126,7 +144,7 @@ def well_summary(layers: pd.DataFrame) -> pd.DataFrame:
     fractions = share.div(total, axis=0).add_prefix("FRAC_").rename(columns=str.upper)
 
     first = layers.groupby("WELL_KEY").first()
-    wells = first[["SITE_KEY", "WELL_ID", "LATITUDE", "LONGITUDE", "UTMX", "UTMY", "KIND",
+    wells = first[["SITE_KEY", "REGION", "WELL_ID", "LATITUDE", "LONGITUDE", "UTMX", "UTMY", "KIND",
                    "DATA_SOURCE", "ELEVATION", "IS_LITH_HQ"]].copy()
     wells["N_LAYERS"] = layers.groupby("WELL_KEY").size()
     wells["TOTAL_DEPTH"] = total

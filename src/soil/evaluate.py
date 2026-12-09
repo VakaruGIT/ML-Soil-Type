@@ -7,9 +7,9 @@ are compared throughout the notebooks:
 - "random":  stratified KFold over rows (the original capstone's setup, leaky)
 - "well":    folds by borehole site, so no borehole (or a copy of it exported
              by another source) is in both train and test
-- "spatial": folds by contiguous regions (k-means on borehole coordinates);
-             training boreholes within BUFFER_KM of the test region are dropped,
-             so the model is scored on an area with no nearby training data
+- "spatial": folds by the contiguous regions from soil.data.regions; training
+             boreholes within BUFFER_KM of any test borehole are dropped, so the
+             model is scored on an area with no nearby training data
 
 Metrics are threshold-free (ROC AUC) or prevalence-aware: balanced accuracy uses
 the training-fold positive rate as the threshold, not 0.5, so a skewed target
@@ -18,30 +18,25 @@ does not turn real signal into "chance".
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import pandas as pd
 from scipy.spatial import cKDTree
 from sklearn.base import clone
-from sklearn.cluster import KMeans
 from sklearn.metrics import balanced_accuracy_score, roc_auc_score
-from sklearn.model_selection import GroupKFold, StratifiedGroupKFold, StratifiedKFold
+from sklearn.model_selection import StratifiedGroupKFold, StratifiedKFold
 
-SEED = 42
-N_REGIONS = 10
+from soil.data import SEED
+
 BUFFER_KM = 25
 SCHEMES = ("random", "well", "spatial")
 
 
-def spatial_groups(utmx: pd.Series, utmy: pd.Series, n_regions: int = N_REGIONS) -> dict:
-    """Region labels and coordinates for the "spatial" scheme.
-
-    Regions are k-means clusters of the unique borehole locations, so each is a
-    contiguous area. Returns {"spatial": labels, "coords": (n, 2) array}.
-    """
-    coords = np.column_stack([np.asarray(utmx, float), np.asarray(utmy, float)])
-    unique, inverse = np.unique(coords, axis=0, return_inverse=True)
-    km = KMeans(n_regions, n_init=10, random_state=SEED).fit(unique)
-    return {"spatial": km.labels_[inverse.ravel()], "coords": coords}
+def groups_for(df: pd.DataFrame) -> dict:
+    """Fold labels for all schemes from a layer or well table."""
+    return {"well": df["SITE_KEY"].to_numpy(), "spatial": df["REGION"].to_numpy(),
+            "coords": df[["UTMX", "UTMY"]].to_numpy(float)}
 
 
 def splits(scheme: str, y: pd.Series, groups: dict, k: int = 5):
@@ -50,6 +45,11 @@ def splits(scheme: str, y: pd.Series, groups: dict, k: int = 5):
         raise ValueError(f"unknown scheme {scheme!r}, expected one of {SCHEMES}")
     if scheme != "random" and scheme not in groups:
         raise ValueError(f"groups has no {scheme!r} labels")
+    if scheme == "spatial":
+        if len(groups.get("coords", ())) != len(y):
+            raise ValueError("spatial scheme needs 'coords' with one row per sample")
+        if not 2 <= k <= len(np.unique(groups["spatial"])):
+            raise ValueError(f"k={k} needs at least {k} regions")
     return _splits(scheme, y, groups, k)
 
 
@@ -57,13 +57,14 @@ def _splits(scheme, y, groups, k):
     dummy = np.zeros(len(y))
     if scheme == "random":
         yield from StratifiedKFold(k, shuffle=True, random_state=SEED).split(dummy, y)
-    elif scheme == "well":
-        g = np.asarray(groups["well"])
-        yield from StratifiedGroupKFold(k, shuffle=True, random_state=SEED).split(dummy, y, g)
+        return
+    g = np.asarray(groups[scheme])
+    folds = StratifiedGroupKFold(k, shuffle=True, random_state=SEED).split(dummy, y, g)
+    if scheme == "well":
+        yield from folds
     else:
-        g = np.asarray(groups["spatial"])
         coords = groups["coords"]
-        for train, test in GroupKFold(k).split(dummy, y, g):
+        for train, test in folds:
             near, _ = cKDTree(np.unique(coords[test], axis=0)).query(
                 coords[train], distance_upper_bound=BUFFER_KM * 1000)
             yield train[~np.isfinite(near)], test
@@ -80,6 +81,7 @@ def cross_validate(model, X: pd.DataFrame, y: pd.Series, scheme: str,
     for train, test in splits(scheme, y, groups, k):
         y_train, y_test = y.iloc[train], y.iloc[test]
         if y_train.nunique() < 2 or y_test.nunique() < 2:
+            warnings.warn(f"{scheme} fold skipped: one class only", stacklevel=2)
             continue
         fitted = clone(model).fit(X.iloc[train], y_train)
         proba = fitted.predict_proba(X.iloc[test])[:, 1]

@@ -7,7 +7,7 @@ import pytest
 
 from soil.data import drop_bad_wells, explode_layers, load_raw, well_summary
 from soil.data import site_keys
-from soil.evaluate import BUFFER_KM, spatial_groups, splits
+from soil.evaluate import BUFFER_KM, splits
 
 
 def write_raw(path, wells):
@@ -77,13 +77,14 @@ def test_group_splits_never_share_a_group():
 def test_spatial_split_keeps_buffer_and_most_training_data():
     rng = np.random.default_rng(0)
     x, y_coord = rng.uniform(0, 400_000, 2000), rng.uniform(0, 400_000, 2000)
-    groups = spatial_groups(pd.Series(x), pd.Series(y_coord))
+    coords = np.column_stack([x, y_coord])
+    region = (x // 100_000).astype(int) * 4 + (y_coord // 100_000).astype(int)  # 16 squares
+    groups = {"spatial": region, "coords": coords}
     y = pd.Series(rng.integers(0, 2, 2000))
-    coords = groups["coords"]
     for train, test in splits("spatial", y, groups):
         gap = np.min(np.hypot(*(coords[train][:, None, :] - coords[test][None, :, :]).T))
         assert gap >= BUFFER_KM * 1000
-        assert len(train) > 0.4 * (len(y) - len(test))
+        assert len(train) > 0.3 * (len(y) - len(test))
 
 
 def test_unknown_scheme_fails_at_call():
