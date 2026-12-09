@@ -1,10 +1,13 @@
 import json
 
+import numpy as np
+
 import pandas as pd
 import pytest
 
 from soil.data import drop_bad_wells, explode_layers, load_raw, well_summary
-from soil.evaluate import spatial_blocks, splits
+from soil.data import site_keys
+from soil.evaluate import BUFFER_KM, spatial_groups, splits
 
 
 def write_raw(path, wells):
@@ -71,19 +74,27 @@ def test_group_splits_never_share_a_group():
         assert not set(groups.iloc[train]) & set(groups.iloc[test])
 
 
-def test_spatial_blocks():
-    blocks = spatial_blocks(pd.Series([0.0, 24_999.0, 25_000.0]), pd.Series([0.0, 0.0, -1.0]))
-    assert blocks.tolist() == ["0_0", "0_0", "1_-1"]
+def test_spatial_split_keeps_buffer_and_most_training_data():
+    rng = np.random.default_rng(0)
+    x, y_coord = rng.uniform(0, 400_000, 2000), rng.uniform(0, 400_000, 2000)
+    groups = spatial_groups(pd.Series(x), pd.Series(y_coord))
+    y = pd.Series(rng.integers(0, 2, 2000))
+    coords = groups["coords"]
+    for train, test in splits("spatial", y, groups):
+        gap = np.min(np.hypot(*(coords[train][:, None, :] - coords[test][None, :, :]).T))
+        assert gap >= BUFFER_KM * 1000
+        assert len(train) > 0.4 * (len(y) - len(test))
 
 
-def test_spatial_split_drops_neighbouring_blocks():
-    # 10 blocks in a row along x; each test block's direct neighbours leave training
-    blocks = pd.Series([f"{x}_0" for x in range(10) for _ in range(4)])
-    y = pd.Series([0, 1] * 20)
-    for train, test in splits("spatial", y, {"spatial": blocks}, k=5):
-        test_x = {int(b.split("_")[0]) for b in blocks.iloc[test]}
-        train_x = {int(b.split("_")[0]) for b in blocks.iloc[train]}
-        assert all(abs(a - b) > 1 for a in test_x for b in train_x)
+def test_unknown_scheme_fails_at_call():
+    with pytest.raises(ValueError):
+        splits("spatail", pd.Series([0, 1]), {})
+
+
+def test_site_keys_ignore_rounding_edges():
+    keys = site_keys(np.array([1000.4, 1000.6, 1001.5, 5000.0]), np.zeros(4))
+    assert keys[0] == keys[1] == keys[2]  # chained within 1 m
+    assert keys[3] != keys[0]
 
 
 def test_site_key_groups_colocated_logs(tmp_path):

@@ -15,11 +15,22 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
+from scipy.spatial import cKDTree
 
 ROOT = Path(__file__).resolve().parents[2]
 RAW_PATH = ROOT / "data" / "sedimenttypelocation.csv"
 
 SEDIMENT_TYPES = ["fine", "coarse", "rock", "unknown"]
+
+
+def site_keys(x: np.ndarray, y: np.ndarray, tolerance_m: float = 1.0) -> np.ndarray:
+    """Label points so that any two within tolerance_m share a label (transitively)."""
+    pairs = cKDTree(np.column_stack([x, y])).query_pairs(tolerance_m, output_type="ndarray")
+    n = len(x)
+    graph = coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(n, n))
+    return connected_components(graph, directed=False)[1]
 
 
 def load_raw(path: Path | str = RAW_PATH) -> pd.DataFrame:
@@ -28,7 +39,7 @@ def load_raw(path: Path | str = RAW_PATH) -> pd.DataFrame:
     Adds WELL_KEY (row position), because WELL_ID is not unique: the same ID
     appears for two boreholes at different locations.
 
-    Adds SITE_KEY, shared by logs at the same coordinates (to 1 m). Some
+    Adds SITE_KEY, shared by logs within 1 m of each other (chained). Some
     boreholes were exported twice by different sources (for example "Local
     Agencies" and "AECOM (Local Agencies)"), so cross-validation groups by site.
     """
@@ -38,9 +49,10 @@ def load_raw(path: Path | str = RAW_PATH) -> pd.DataFrame:
     wells.insert(0, "WELL_KEY", np.arange(len(wells)))
     # ELEVATION is stored as the string "NaN" for some sources.
     wells["ELEVATION"] = pd.to_numeric(wells["ELEVATION"], errors="coerce")
+    if wells["IS_LITH_HQ"].isna().any():
+        raise ValueError("IS_LITH_HQ has missing values; decide how to treat them first")
     wells["IS_LITH_HQ"] = (wells["IS_LITH_HQ"] > 0).astype(int)
-    wells["SITE_KEY"] = wells.groupby([wells["UTMX"].round(), wells["UTMY"].round()],
-                                      sort=False).ngroup()
+    wells["SITE_KEY"] = site_keys(wells["UTMX"].to_numpy(), wells["UTMY"].to_numpy())
     wells["WELL_NAME"] = wells["WELL_NAME"].str.lstrip("﻿")
     return wells
 
