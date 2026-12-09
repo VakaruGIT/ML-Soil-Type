@@ -9,14 +9,15 @@ simple spatial interpolation (inverse-distance weighting) on the depth axis.
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import pandas as pd
 from scipy.spatial import cKDTree
 from sklearn.base import clone
 from sklearn.metrics import roc_auc_score
-from sklearn.model_selection import StratifiedGroupKFold
 
-from soil.evaluate import SEED, splits
+from soil.evaluate import splits
 
 DEPTH_STEP = 5.0
 MAX_DEPTH = 300.0
@@ -61,6 +62,7 @@ def neighbour_features(train_layers: pd.DataFrame, test_layers: pd.DataFrame,
 
     test_wells = test_layers["WELL_KEY"].unique()
     test_xy = wells.set_index("WELL_KEY").loc[test_wells, ["UTMX", "UTMY"]].to_numpy(float)
+    k = min(k, len(keys))  # cKDTree pads missing neighbours with an out-of-range index
     dist, idx = tree.query(test_xy, k=k)
     dist, idx = dist.reshape(len(test_xy), -1), idx.reshape(len(test_xy), -1)  # k=1 gives 1-D
     weight = 1.0 / np.maximum(dist, 10.0)  # cap at 10 m so co-located wells do not dominate
@@ -79,6 +81,10 @@ def neighbour_features(train_layers: pd.DataFrame, test_layers: pd.DataFrame,
                         index=test_layers.index)
 
 
+def _auc(y, p) -> float:
+    return roc_auc_score(y, p) if pd.Series(y).nunique() == 2 else np.nan
+
+
 def cross_validate_neighbours(fc: pd.DataFrame, y: pd.Series, wells: pd.DataFrame,
                               model, base_features: list[str], scheme: str,
                               groups: dict, k: int = 20,
@@ -86,31 +92,42 @@ def cross_validate_neighbours(fc: pd.DataFrame, y: pd.Series, wells: pd.DataFram
     """Cross-validate `model` on base_features plus neighbour features.
 
     Test rows get neighbour features from all training boreholes. Training rows get
-    out-of-fold neighbour features (5 inner folds by site), so a training layer never
-    sees its own borehole. Returns overall scores and ROC AUC by distance to the
-    nearest training borehole (km).
+    out-of-fold neighbour features from inner folds built with the same scheme as the
+    outer split (by site, or by region with the buffer), so a training layer never sees
+    its own borehole and training features match the distances seen at test time.
+    Returns overall scores and ROC AUC by distance to the nearest training borehole
+    (km), computed per fold and averaged.
     """
+    if scheme == "random":
+        raise ValueError("neighbour features need a grouped scheme: with 'random' a test "
+                         "layer's own borehole is in training")
     aucs, raw_aucs, parts = [], [], []
-    for train, test in splits(scheme, y, groups):
+    for fold, (train, test) in enumerate(splits(scheme, y, groups)):
+        y_tr, y_te = y.iloc[train], y.iloc[test]
+        if y_te.nunique() < 2 or y_tr.nunique() < 2:
+            warnings.warn(f"fold {fold} has a single class, skipped")
+            continue
         tr, te = fc.iloc[train], fc.iloc[test]
         f_te = neighbour_features(tr, te, wells, k)
         f_tr = pd.DataFrame(index=tr.index, columns=f_te.columns, dtype=float)
-        inner = StratifiedGroupKFold(5, shuffle=True, random_state=SEED)
-        for a, b in inner.split(np.zeros(len(tr)), y.iloc[train], tr["SITE_KEY"]):
+        inner_groups = {key: np.asarray(v)[train] for key, v in groups.items()}
+        for a, b in splits(scheme, y_tr, inner_groups):
             f_tr.iloc[b] = neighbour_features(tr.iloc[a], tr.iloc[b], wells, k).to_numpy()
-        fitted = clone(model).fit(pd.concat([tr[base_features], f_tr], axis=1), y.iloc[train])
+        fitted = clone(model).fit(pd.concat([tr[base_features], f_tr], axis=1), y_tr)
         proba = fitted.predict_proba(pd.concat([te[base_features], f_te], axis=1))[:, 1]
-        y_te = y.iloc[test]
         aucs.append(roc_auc_score(y_te, proba))
-        has = f_te["NB_COARSE"].notna()
-        raw_aucs.append(roc_auc_score(y_te[has], f_te.loc[has, "NB_COARSE"]))
-        parts.append(pd.DataFrame({"y": y_te.to_numpy(), "p": proba,
+        has = f_te["NB_COARSE"].notna().to_numpy()
+        raw_aucs.append(_auc(y_te[has], f_te.loc[has, "NB_COARSE"]) if has.any() else np.nan)
+        parts.append(pd.DataFrame({"fold": fold, "y": y_te.to_numpy(), "p": proba,
                                    "km": f_te["NB_DIST_KM"].to_numpy()}))
+    if not aucs:
+        raise ValueError("no fold had both classes")
     allp = pd.concat(parts)
     allp["distance"] = pd.cut(allp["km"], list(distance_bins))
-    by_distance = allp.groupby("distance", observed=True).apply(
-        lambda g: pd.Series({"layers": len(g), "roc_auc": roc_auc_score(g.y, g.p)
-                             if g.y.nunique() == 2 else np.nan}), include_groups=False)
+    per_fold = allp.groupby(["distance", "fold"], observed=True).apply(
+        lambda g: pd.Series({"layers": len(g), "roc_auc": _auc(g.y, g.p)}), include_groups=False)
+    by_distance = per_fold.groupby("distance", observed=True).agg(
+        layers=("layers", "sum"), roc_auc=("roc_auc", "mean"))
     scores = {"roc_auc": float(np.mean(aucs)), "roc_auc_sd": float(np.std(aucs)),
-              "neighbour_share_only": float(np.mean(raw_aucs))}
+              "neighbour_share_only": float(np.nanmean(raw_aucs))}
     return scores, by_distance

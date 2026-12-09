@@ -124,3 +124,20 @@ def test_neighbour_features_use_same_depth():
     f = neighbour_features(train, test, wells, k=1)
     assert f["NB_COARSE"].tolist() == [1.0, 0.0]  # nearest well 0, matched by depth bin
     assert f["NB_DIST_KM"].tolist() == [0.1, 0.1]
+
+
+def test_neighbour_features_k_larger_than_wells():
+    from soil.neighbours import neighbour_features
+    layers = pd.DataFrame({"WELL_KEY": [0, 1, 2], "SEDIMENT_TYPE": ["coarse", "fine", "coarse"],
+                           "DEPTH_MID": [1.0, 1.0, 1.0], "THICKNESS": [2.0, 2.0, 2.0]})
+    wells = pd.DataFrame({"WELL_KEY": [0, 1, 2], "UTMX": [0.0, 100.0, 50.0], "UTMY": [0.0, 0.0, 0.0]})
+    f = neighbour_features(layers.iloc[:2], layers.iloc[2:], wells, k=20)
+    assert f["NB_COARSE"].iloc[0] == pytest.approx(0.5)
+    assert np.isfinite(f["NB_MEAN_KM"]).all()
+
+
+def test_neighbour_cv_rejects_random_scheme():
+    from soil.neighbours import cross_validate_neighbours
+    with pytest.raises(ValueError):
+        cross_validate_neighbours(pd.DataFrame(), pd.Series(dtype=int), pd.DataFrame(), None,
+                                  [], "random", {})
