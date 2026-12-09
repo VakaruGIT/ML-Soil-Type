@@ -27,6 +27,10 @@ def load_raw(path: Path | str = RAW_PATH) -> pd.DataFrame:
 
     Adds WELL_KEY (row position), because WELL_ID is not unique: the same ID
     appears for two boreholes at different locations.
+
+    Adds SITE_KEY, shared by logs at the same coordinates (to 1 m). Some
+    boreholes were exported twice by different sources (for example "Local
+    Agencies" and "AECOM (Local Agencies)"), so cross-validation groups by site.
     """
     raw = pd.read_csv(path)
     meta = pd.json_normalize(raw["METADATA"].map(json.loads))
@@ -34,7 +38,9 @@ def load_raw(path: Path | str = RAW_PATH) -> pd.DataFrame:
     wells.insert(0, "WELL_KEY", np.arange(len(wells)))
     # ELEVATION is stored as the string "NaN" for some sources.
     wells["ELEVATION"] = pd.to_numeric(wells["ELEVATION"], errors="coerce")
-    wells["IS_LITH_HQ"] = wells["IS_LITH_HQ"].astype(int)
+    wells["IS_LITH_HQ"] = (wells["IS_LITH_HQ"] > 0).astype(int)
+    wells["SITE_KEY"] = wells.groupby([wells["UTMX"].round(), wells["UTMY"].round()],
+                                      sort=False).ngroup()
     wells["WELL_NAME"] = wells["WELL_NAME"].str.lstrip("﻿")
     return wells
 
@@ -60,7 +66,9 @@ def explode_layers(wells: pd.DataFrame) -> pd.DataFrame:
             "WELL_KEY": np.repeat(wells["WELL_KEY"].to_numpy(), lengths),
             "LAYER": np.concatenate([np.arange(n) for n in lengths]),
             "THICKNESS": pd.to_numeric(pd.Series(flat("THICKNESS")), errors="coerce"),
-            "SEDIMENT_TYPE": flat("SEDIMENT_TYPE"),
+            # Missing or unexpected labels count as unknown, so no thickness is lost.
+            "SEDIMENT_TYPE": pd.Series(flat("SEDIMENT_TYPE")).where(
+                lambda t: t.isin(SEDIMENT_TYPES), "unknown"),
             "USCS_SYMBOL": flat("USCS_SYMBOL"),
             "ORIGINAL_DESCRIPTION": flat("ORIGINAL_DESCRIPTION"),
         }
@@ -68,7 +76,7 @@ def explode_layers(wells: pd.DataFrame) -> pd.DataFrame:
     layers["DEPTH_TOP"] = layers.groupby("WELL_KEY")["THICKNESS"].cumsum() - layers["THICKNESS"]
     layers["DEPTH_MID"] = layers["DEPTH_TOP"] + layers["THICKNESS"] / 2
 
-    well_cols = ["WELL_KEY", "WELL_ID", "LATITUDE", "LONGITUDE", "UTMX", "UTMY",
+    well_cols = ["WELL_KEY", "SITE_KEY", "WELL_ID", "LATITUDE", "LONGITUDE", "UTMX", "UTMY",
                  "KIND", "DATA_SOURCE", "ELEVATION", "IS_LITH_HQ"]
     return layers.merge(wells[well_cols], on="WELL_KEY", how="left")
 
@@ -94,19 +102,24 @@ def well_summary(layers: pd.DataFrame) -> pd.DataFrame:
     """One row per well with thickness-weighted sediment fractions.
 
     FRAC_<TYPE> is the share of the logged depth classified as that type.
+    COARSE_SHARE is coarse / (coarse + fine): it ignores unknown and rock, whose
+    share depends on how detailed the log is rather than on the ground.
     """
     share = (
         layers.pivot_table(index="WELL_KEY", columns="SEDIMENT_TYPE",
                            values="THICKNESS", aggfunc="sum", fill_value=0)
         .reindex(columns=SEDIMENT_TYPES, fill_value=0)
     )
-    total = share.sum(axis=1)
+    total = layers.groupby("WELL_KEY")["THICKNESS"].sum()
     fractions = share.div(total, axis=0).add_prefix("FRAC_").rename(columns=str.upper)
 
     first = layers.groupby("WELL_KEY").first()
-    wells = first[["WELL_ID", "LATITUDE", "LONGITUDE", "UTMX", "UTMY", "KIND",
+    wells = first[["SITE_KEY", "WELL_ID", "LATITUDE", "LONGITUDE", "UTMX", "UTMY", "KIND",
                    "DATA_SOURCE", "ELEVATION", "IS_LITH_HQ"]].copy()
     wells["N_LAYERS"] = layers.groupby("WELL_KEY").size()
     wells["TOTAL_DEPTH"] = total
     wells["MEAN_THICKNESS"] = wells["TOTAL_DEPTH"] / wells["N_LAYERS"]
-    return wells.join(fractions).reset_index()
+    wells = wells.join(fractions)
+    known = share["fine"] + share["coarse"]
+    wells["COARSE_SHARE"] = (share["coarse"] / known).where(known > 0)
+    return wells.reset_index()

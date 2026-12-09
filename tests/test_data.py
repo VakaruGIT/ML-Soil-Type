@@ -61,14 +61,41 @@ def test_well_summary_fractions(raw):
     assert w["FRAC_FINE"] == pytest.approx(4 / 6)
     assert w["FRAC_COARSE"] == pytest.approx(2 / 6)
     assert w["N_LAYERS"] == 3
+    assert w["COARSE_SHARE"] == pytest.approx(2 / 6)
 
 
 def test_group_splits_never_share_a_group():
     groups = pd.Series([0, 0, 1, 1, 2, 2, 3, 3, 4, 4])
-    for train, test in splits("well", len(groups), {"well": groups}):
+    y = pd.Series([0, 1] * 5)
+    for train, test in splits("well", y, {"well": groups}):
         assert not set(groups.iloc[train]) & set(groups.iloc[test])
 
 
 def test_spatial_blocks():
     blocks = spatial_blocks(pd.Series([0.0, 24_999.0, 25_000.0]), pd.Series([0.0, 0.0, -1.0]))
     assert blocks.tolist() == ["0_0", "0_0", "1_-1"]
+
+
+def test_spatial_split_drops_neighbouring_blocks():
+    # 10 blocks in a row along x; each test block's direct neighbours leave training
+    blocks = pd.Series([f"{x}_0" for x in range(10) for _ in range(4)])
+    y = pd.Series([0, 1] * 20)
+    for train, test in splits("spatial", y, {"spatial": blocks}, k=5):
+        test_x = {int(b.split("_")[0]) for b in blocks.iloc[test]}
+        train_x = {int(b.split("_")[0]) for b in blocks.iloc[train]}
+        assert all(abs(a - b) > 1 for a in test_x for b in train_x)
+
+
+def test_site_key_groups_colocated_logs(tmp_path):
+    meta = {"DATA_SOURCE": "a", "ELEVATION": 1.0, "IS_LITH_HQ": 1.0}
+    meas = {"THICKNESS": [1.0], "SEDIMENT_TYPE": ["clay"], "USCS_SYMBOL": None,
+            "ORIGINAL_DESCRIPTION": None}
+    path = write_raw(tmp_path / "raw.csv", [(meta, meas)] * 3)
+    raw = pd.read_csv(path)
+    raw.loc[1, ["UTMX", "UTMY"]] = raw.loc[0, ["UTMX", "UTMY"]] + 0.2  # same site
+    raw.to_csv(path, index=False)
+    wells = load_raw(path)
+    assert wells["SITE_KEY"].tolist()[0] == wells["SITE_KEY"].tolist()[1]
+    assert wells["SITE_KEY"].nunique() == 2
+    # an unexpected label ("clay") is counted as unknown, not dropped
+    assert explode_layers(wells)["SEDIMENT_TYPE"].eq("unknown").all()
