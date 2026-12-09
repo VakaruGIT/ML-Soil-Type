@@ -111,3 +111,16 @@ def test_site_key_groups_colocated_logs(tmp_path):
     assert wells["SITE_KEY"].nunique() == 2
     # an unexpected label ("clay") is counted as unknown, not dropped
     assert explode_layers(wells)["SEDIMENT_TYPE"].eq("unknown").all()
+
+
+def test_neighbour_features_use_same_depth():
+    from soil.neighbours import neighbour_features
+    wells = pd.DataFrame({"WELL_KEY": [0, 1, 2], "UTMX": [0.0, 100.0, 5000.0],
+                          "UTMY": [0.0, 0.0, 0.0]})
+    train = pd.DataFrame({"WELL_KEY": [0, 0, 2], "DEPTH_MID": [2.0, 12.0, 2.0],
+                          "THICKNESS": [4.0, 4.0, 4.0],
+                          "SEDIMENT_TYPE": ["coarse", "fine", "fine"]})
+    test = pd.DataFrame({"WELL_KEY": [1, 1], "DEPTH_MID": [3.0, 11.0]})
+    f = neighbour_features(train, test, wells, k=1)
+    assert f["NB_COARSE"].tolist() == [1.0, 0.0]  # nearest well 0, matched by depth bin
+    assert f["NB_DIST_KM"].tolist() == [0.1, 0.1]
